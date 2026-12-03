@@ -1,0 +1,1013 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: default-deny catch-all for every unspecified path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives (Zero-Trust: never trust browser/client claims)
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRouteId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 254 &&
+        email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidRole(role) {
+      return role in ['user', 'bus_operator', 'ambulance', 'admin'];
+    }
+
+    function isValidAccountStatus(status) {
+      return status in ['active', 'suspended'];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function callerUserPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function roleRequestLockPath(userId) {
+      return /databases/$(database)/documents/roleRequestLocks/$(userId);
+    }
+
+    function transitProposalLockId(operatorUid, routeId) {
+      return operatorUid + '__' + routeId;
+    }
+
+    function transitProposalLockPath(operatorUid, routeId) {
+      return /databases/$(database)/documents/transitProposalLocks/$(transitProposalLockId(operatorUid, routeId));
+    }
+
+    function callerHasActiveProfile() {
+      return isVerifiedUser() &&
+        exists(callerUserPath()) &&
+        get(callerUserPath()).data.status == 'active';
+    }
+
+    // Authoritative RBAC role lookups strictly from Firestore /users/{uid}.
+    // The first admin is created manually in the Firebase Console, never by sign-up.
+    function isAdmin() {
+      return callerHasActiveProfile() && get(callerUserPath()).data.role == 'admin';
+    }
+
+    function isAmbulance() {
+      return callerHasActiveProfile() &&
+        get(callerUserPath()).data.role == 'ambulance' &&
+        isValidAmbulanceCode(get(callerUserPath()).data.ambulanceCode) &&
+        get(callerUserPath()).data.ambulanceCode.size() >= 3;
+    }
+
+    // Strict server-side route-assignment check: bus_operator MUST have routeId in assignedBusRouteIds.
+    function isAssignedBusOperatorForRoute(routeId) {
+      return callerHasActiveProfile() &&
+        get(callerUserPath()).data.role == 'bus_operator' &&
+        isValidRouteId(routeId) &&
+        routeId in get(callerUserPath()).data.assignedBusRouteIds;
+    }
+
+    function callerRemainsActiveAdmin() {
+      return existsAfter(callerUserPath()) &&
+        getAfter(callerUserPath()).data.role == 'admin' &&
+        getAfter(callerUserPath()).data.status == 'active';
+    }
+
+    function isValidAmbulanceCode(code) {
+      return code is string && code.size() <= 32 && code.matches('^$|^[A-Z0-9\\-]{3,24}$');
+    }
+
+    function isValidRouteIdAt(routes, idx) {
+      return routes.size() <= idx || (
+        routes[idx] is string &&
+        routes[idx].size() >= 1 &&
+        routes[idx].size() <= 64 &&
+        routes[idx].matches('^[a-zA-Z0-9_\\-]+$')
+      );
+    }
+
+    // Validates EVERY element (0..19) of the bounded assignedBusRouteIds list.
+    function isValidAssignedRoutes(routes) {
+      return routes is list &&
+        routes.size() <= 20 &&
+        isValidRouteIdAt(routes, 0) &&
+        isValidRouteIdAt(routes, 1) &&
+        isValidRouteIdAt(routes, 2) &&
+        isValidRouteIdAt(routes, 3) &&
+        isValidRouteIdAt(routes, 4) &&
+        isValidRouteIdAt(routes, 5) &&
+        isValidRouteIdAt(routes, 6) &&
+        isValidRouteIdAt(routes, 7) &&
+        isValidRouteIdAt(routes, 8) &&
+        isValidRouteIdAt(routes, 9) &&
+        isValidRouteIdAt(routes, 10) &&
+        isValidRouteIdAt(routes, 11) &&
+        isValidRouteIdAt(routes, 12) &&
+        isValidRouteIdAt(routes, 13) &&
+        isValidRouteIdAt(routes, 14) &&
+        isValidRouteIdAt(routes, 15) &&
+        isValidRouteIdAt(routes, 16) &&
+        isValidRouteIdAt(routes, 17) &&
+        isValidRouteIdAt(routes, 18) &&
+        isValidRouteIdAt(routes, 19);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap & Strict Key Allowlists)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'status',
+          'ambulanceCode',
+          'assignedBusRouteIds',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'status',
+          'ambulanceCode',
+          'assignedBusRouteIds',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        isValidEmail(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        isValidRole(data.role) &&
+        isValidAccountStatus(data.status) &&
+        isValidAmbulanceCode(data.ambulanceCode) &&
+        (data.role != 'ambulance' || data.ambulanceCode.size() >= 3) &&
+        isValidAssignedRoutes(data.assignedBusRouteIds) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'userEmail',
+          'userDisplayName',
+          'requestedRole',
+          'justification',
+          'status',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewNote',
+          'assignedAmbulanceCode',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'userId',
+          'userEmail',
+          'userDisplayName',
+          'requestedRole',
+          'justification',
+          'status',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewNote',
+          'assignedAmbulanceCode',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string && data.id == requestId && isValidId(data.id) &&
+        data.userId is string && isValidId(data.userId) &&
+        isValidEmail(data.userEmail) &&
+        data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 120 &&
+        data.requestedRole in ['bus_operator', 'ambulance'] &&
+        data.justification is string && data.justification.size() >= 5 && data.justification.size() <= 400 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        (data.reviewedByUid == '' || isValidId(data.reviewedByUid)) &&
+        data.reviewedByEmail is string && data.reviewedByEmail.size() <= 254 &&
+        (data.reviewedByEmail == '' || isValidEmail(data.reviewedByEmail)) &&
+        data.reviewNote is string && data.reviewNote.size() <= 300 &&
+        isValidAmbulanceCode(data.assignedAmbulanceCode) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleRequestLock(data, userId) {
+      return data.keys().hasAll(['userId', 'requestId', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'requestId', 'createdAt']) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.requestId is string && isValidId(data.requestId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id',
+          'actorUid',
+          'actorEmail',
+          'action',
+          'targetUserId',
+          'targetUserEmail',
+          'summary',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'actorUid',
+          'actorEmail',
+          'action',
+          'targetUserId',
+          'targetUserEmail',
+          'summary',
+          'createdAt'
+        ]) &&
+        data.id is string && data.id == logId && isValidId(data.id) &&
+        data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid) &&
+        isValidEmail(data.actorEmail) && data.actorEmail == request.auth.token.email &&
+        data.action in [
+          'approve_operator',
+          'approve_ambulance',
+          'reject_request',
+          'update_role',
+          'suspend_user',
+          'reactivate_user',
+          'assign_bus_routes',
+          'create_account_record',
+          'approve_transit_proposal',
+          'reject_transit_proposal',
+          'save_transit_route',
+          'delete_transit_route',
+          'save_scenario',
+          'delete_scenario',
+          'reseed_simulation',
+          'update_thresholds'
+        ] &&
+        data.targetUserId is string && isValidId(data.targetUserId) &&
+        data.targetUserEmail is string && data.targetUserEmail.size() <= 254 &&
+        (data.targetUserEmail == '' || isValidEmail(data.targetUserEmail)) &&
+        data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAmbulanceTrip(data, tripId) {
+      return data.keys().hasAll([
+          'id',
+          'operatorUid',
+          'ambulanceCode',
+          'severity',
+          'bypassShareUsed',
+          'status',
+          'originNodeId',
+          'originSource',
+          'hospitalName',
+          'destinationNodeId',
+          'distanceKm',
+          'plannedEtaMinutes',
+          'simulatedElapsedMinutes',
+          'departureClockMinutes',
+          'dayOfWeek',
+          'routeNodeCount',
+          'createdAtIso',
+          'startedAtIso',
+          'endedAtIso',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'operatorUid',
+          'operatorName',
+          'ambulanceCode',
+          'severity',
+          'bypassShareUsed',
+          'status',
+          'originNodeId',
+          'originSource',
+          'hospitalName',
+          'destinationNodeId',
+          'distanceKm',
+          'plannedEtaMinutes',
+          'simulatedElapsedMinutes',
+          'departureClockMinutes',
+          'dayOfWeek',
+          'routeNodeCount',
+          'createdAtIso',
+          'startedAtIso',
+          'endedAtIso',
+          'createdAt'
+        ]) &&
+        data.id is string && data.id == tripId && isValidId(data.id) &&
+        data.operatorUid is string && data.operatorUid == request.auth.uid && isValidId(data.operatorUid) &&
+        (!('operatorName' in data) || (data.operatorName is string && data.operatorName.size() <= 120)) &&
+        isValidAmbulanceCode(data.ambulanceCode) &&
+        data.severity in ['critical', 'urgent', 'routine'] &&
+        data.bypassShareUsed is number && data.bypassShareUsed >= 0 && data.bypassShareUsed <= 1 &&
+        data.status in ['Completed', 'Cancelled'] &&
+        data.originNodeId is string && data.originNodeId.size() >= 1 && data.originNodeId.size() <= 64 &&
+        data.originSource in ['gps', 'manual'] &&
+        data.hospitalName is string && data.hospitalName.size() >= 1 && data.hospitalName.size() <= 160 &&
+        data.destinationNodeId is string && data.destinationNodeId.size() >= 1 && data.destinationNodeId.size() <= 64 &&
+        data.distanceKm is number && data.distanceKm >= 0 &&
+        data.plannedEtaMinutes is number && data.plannedEtaMinutes >= 0 &&
+        data.simulatedElapsedMinutes is number && data.simulatedElapsedMinutes >= 0 &&
+        data.departureClockMinutes is number && data.departureClockMinutes >= 0 && data.departureClockMinutes <= 1440 &&
+        data.dayOfWeek is number && data.dayOfWeek >= 0 && data.dayOfWeek <= 6 &&
+        data.routeNodeCount is number && data.routeNodeCount >= 1 &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 64 &&
+        data.startedAtIso is string && data.startedAtIso.size() >= 10 && data.startedAtIso.size() <= 64 &&
+        data.endedAtIso is string && data.endedAtIso.size() >= 10 && data.endedAtIso.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRouteSnapshot(route) {
+      return route is map &&
+        route.keys().hasAll([
+          'id',
+          'code',
+          'name',
+          'junctionIds',
+          'stops',
+          'firstDepartureMin',
+          'lastDepartureMin',
+          'headwayMin',
+          'assignedFleetBuses',
+          'isSample'
+        ]) &&
+        route.keys().hasOnly([
+          'id',
+          'code',
+          'name',
+          'junctionIds',
+          'stops',
+          'firstDepartureMin',
+          'lastDepartureMin',
+          'headwayMin',
+          'assignedFleetBuses',
+          'isSample'
+        ]) &&
+        isValidRouteId(route.id) &&
+        route.code is string && route.code.size() >= 1 && route.code.size() <= 16 &&
+        route.name is string && route.name.size() >= 1 && route.name.size() <= 120 &&
+        route.junctionIds is list && route.junctionIds.size() >= 2 && route.junctionIds.size() <= 200 &&
+        route.junctionIds[0] is string && route.junctionIds[0].size() >= 1 && route.junctionIds[0].size() <= 64 &&
+        route.stops is list && route.stops.size() <= 60 &&
+        (route.stops.size() == 0 || route.stops[0] is map) &&
+        route.firstDepartureMin is number && route.firstDepartureMin >= 0 && route.firstDepartureMin <= 1438 &&
+        route.lastDepartureMin is number && route.lastDepartureMin > route.firstDepartureMin && route.lastDepartureMin <= 1439 &&
+        route.headwayMin is number && route.headwayMin >= 1 && route.headwayMin <= 240 &&
+        route.assignedFleetBuses is number && route.assignedFleetBuses >= 1 && route.assignedFleetBuses <= 500 &&
+        route.isSample is bool;
+    }
+
+    function isValidTransitRoute(data, routeKey) {
+      return data.keys().hasAll([
+          'routeKey',
+          'id',
+          'code',
+          'name',
+          'networkId',
+          'published',
+          'junctionIds',
+          'stops',
+          'firstDepartureMin',
+          'lastDepartureMin',
+          'headwayMin',
+          'assignedFleetBuses',
+          'isSample',
+          'updatedByUid',
+          'updatedByName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'routeKey',
+          'id',
+          'code',
+          'name',
+          'networkId',
+          'published',
+          'junctionIds',
+          'stops',
+          'firstDepartureMin',
+          'lastDepartureMin',
+          'headwayMin',
+          'assignedFleetBuses',
+          'isSample',
+          'updatedByUid',
+          'updatedByName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidRouteId(data.routeKey) && data.routeKey == routeKey &&
+        isValidRouteId(data.id) && data.id == routeKey &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 16 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.networkId is string && data.networkId.size() >= 1 && data.networkId.size() <= 128 &&
+        data.published is bool &&
+        data.junctionIds is list && data.junctionIds.size() >= 2 && data.junctionIds.size() <= 200 &&
+        data.junctionIds[0] is string && data.junctionIds[0].size() >= 1 && data.junctionIds[0].size() <= 64 &&
+        data.stops is list && data.stops.size() <= 60 &&
+        (data.stops.size() == 0 || data.stops[0] is map) &&
+        data.firstDepartureMin is number && data.firstDepartureMin >= 0 && data.firstDepartureMin <= 1438 &&
+        data.lastDepartureMin is number && data.lastDepartureMin > data.firstDepartureMin && data.lastDepartureMin <= 1439 &&
+        data.headwayMin is number && data.headwayMin >= 1 && data.headwayMin <= 240 &&
+        data.assignedFleetBuses is number && data.assignedFleetBuses >= 1 && data.assignedFleetBuses <= 500 &&
+        data.isSample is bool &&
+        data.updatedByUid is string && isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTransitProposal(data, proposalId) {
+      return data.keys().hasAll([
+          'proposalId',
+          'routeId',
+          'networkId',
+          'operatorUid',
+          'operatorName',
+          'originalRoute',
+          'proposedRoute',
+          'justification',
+          'status',
+          'adminUid',
+          'adminComment',
+          'createdAt',
+          'reviewedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'proposalId',
+          'routeId',
+          'networkId',
+          'operatorUid',
+          'operatorName',
+          'originalRoute',
+          'proposedRoute',
+          'justification',
+          'status',
+          'adminUid',
+          'adminComment',
+          'createdAt',
+          'reviewedAt'
+        ]) &&
+        data.proposalId is string && data.proposalId == proposalId && isValidId(data.proposalId) &&
+        isValidRouteId(data.routeId) &&
+        data.networkId is string && data.networkId.size() >= 1 && data.networkId.size() <= 128 &&
+        data.operatorUid is string && isValidId(data.operatorUid) &&
+        data.operatorName is string && data.operatorName.size() >= 1 && data.operatorName.size() <= 120 &&
+        isValidRouteSnapshot(data.originalRoute) && data.originalRoute.id == data.routeId &&
+        isValidRouteSnapshot(data.proposedRoute) && data.proposedRoute.id == data.routeId &&
+        data.justification is string && data.justification.size() >= 5 && data.justification.size() <= 500 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.adminUid is string && data.adminUid.size() <= 128 &&
+        (data.adminUid == '' || isValidId(data.adminUid)) &&
+        data.adminComment is string && data.adminComment.size() <= 400 &&
+        data.createdAt is timestamp &&
+        (data.reviewedAt == null || data.reviewedAt is timestamp);
+    }
+
+    function isValidTransitProposalLock(data, lockId) {
+      return data.keys().hasAll(['operatorUid', 'routeId', 'proposalId', 'createdAt']) &&
+        data.keys().hasOnly(['operatorUid', 'routeId', 'proposalId', 'createdAt']) &&
+        data.operatorUid is string && isValidId(data.operatorUid) &&
+        isValidRouteId(data.routeId) &&
+        lockId == transitProposalLockId(data.operatorUid, data.routeId) &&
+        data.proposalId is string && isValidId(data.proposalId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidScenario(data, scenarioId) {
+      return data.keys().hasAll([
+          'scenarioId',
+          'scenarioName',
+          'description',
+          'networkId',
+          'networkLabel',
+          'published',
+          'departureTimeMinutes',
+          'dayOfWeek',
+          'routeOriginId',
+          'routeDestinationId',
+          'ambulanceOriginId',
+          'ambulanceHospitalName',
+          'ambulanceDestinationId',
+          'ambulanceSeverity',
+          'roadIncidents',
+          'trafficOverrides',
+          'stableRoadIds',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'scenarioId',
+          'scenarioName',
+          'description',
+          'networkId',
+          'networkLabel',
+          'published',
+          'departureTimeMinutes',
+          'dayOfWeek',
+          'routeOriginId',
+          'routeDestinationId',
+          'ambulanceOriginId',
+          'ambulanceHospitalName',
+          'ambulanceDestinationId',
+          'ambulanceSeverity',
+          'roadIncidents',
+          'trafficOverrides',
+          'stableRoadIds',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.scenarioId is string && data.scenarioId == scenarioId && isValidId(data.scenarioId) &&
+        data.scenarioName is string && data.scenarioName.size() >= 1 && data.scenarioName.size() <= 100 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.networkId is string && data.networkId.size() >= 1 && data.networkId.size() <= 128 &&
+        data.networkLabel is string && data.networkLabel.size() >= 1 && data.networkLabel.size() <= 160 &&
+        data.published is bool &&
+        data.departureTimeMinutes is number && data.departureTimeMinutes >= 0 && data.departureTimeMinutes <= 1439 &&
+        data.dayOfWeek is number && data.dayOfWeek >= 0 && data.dayOfWeek <= 6 &&
+        data.routeOriginId is string && data.routeOriginId.size() >= 1 && data.routeOriginId.size() <= 64 &&
+        data.routeDestinationId is string && data.routeDestinationId.size() >= 1 && data.routeDestinationId.size() <= 64 &&
+        data.ambulanceOriginId is string && data.ambulanceOriginId.size() >= 1 && data.ambulanceOriginId.size() <= 64 &&
+        data.ambulanceHospitalName is string && data.ambulanceHospitalName.size() >= 1 && data.ambulanceHospitalName.size() <= 160 &&
+        data.ambulanceDestinationId is string && data.ambulanceDestinationId.size() >= 1 && data.ambulanceDestinationId.size() <= 64 &&
+        data.ambulanceSeverity in ['critical', 'urgent', 'routine'] &&
+        data.roadIncidents is list && data.roadIncidents.size() <= 50 &&
+        (data.roadIncidents.size() == 0 || data.roadIncidents[0] is map) &&
+        data.trafficOverrides is map &&
+        data.trafficOverrides.keys().hasOnly(['summary', 'incidentCount', 'closedCount']) &&
+        (!('summary' in data.trafficOverrides) || (data.trafficOverrides.summary is string && data.trafficOverrides.summary.size() <= 240)) &&
+        (!('incidentCount' in data.trafficOverrides) || (data.trafficOverrides.incidentCount is number && data.trafficOverrides.incidentCount >= 0 && data.trafficOverrides.incidentCount <= 50)) &&
+        (!('closedCount' in data.trafficOverrides) || (data.trafficOverrides.closedCount is number && data.trafficOverrides.closedCount >= 0 && data.trafficOverrides.closedCount <= 50)) &&
+        data.stableRoadIds is list && data.stableRoadIds.size() <= 50 &&
+        (data.stableRoadIds.size() == 0 || (data.stableRoadIds[0] is string && data.stableRoadIds[0].size() >= 3 && data.stableRoadIds[0].size() <= 140)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId} — Authoritative RBAC profiles (PII isolated)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      // PII Isolation: only the account owner or an active admin may read a profile.
+      allow get: if isVerifiedUser() && isValidId(userId) && (
+        request.auth.uid == userId || isAdmin()
+      );
+
+      // Only active admins can list all user profiles.
+      allow list: if isAdmin();
+
+      // Registration always creates role == 'user', status == 'active', no ambulance code, no bus routes.
+      // Only an active admin can pre-create an elevated operator/ambulance account record for another UID.
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (
+            request.auth.uid == userId &&
+            incoming().email == request.auth.token.email &&
+            incoming().role == 'user' &&
+            incoming().status == 'active' &&
+            incoming().ambulanceCode == '' &&
+            incoming().assignedBusRouteIds.size() == 0
+          ) || (
+            isAdmin() &&
+            userId != request.auth.uid &&
+            incoming().role in ['user', 'bus_operator', 'ambulance']
+          )
+        );
+
+      // ONLY an active admin can modify user profiles (roles, suspension, ambulance codes, bus routes).
+      // Non-admins can NEVER write or escalate their own role or verification state.
+      // Admins can NEVER demote or suspend their own account, and any demotion/suspension of an
+      // active admin requires another active admin to remain active after the write completes.
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'role',
+          'status',
+          'ambulanceCode',
+          'assignedBusRouteIds',
+          'displayName',
+          'updatedAt'
+        ]) &&
+        isAdmin() &&
+        // Block self-demotion and self-suspension
+        (
+          userId != request.auth.uid ||
+          (incoming().role == 'admin' && incoming().status == 'active')
+        ) &&
+        // Last active admin protection
+        (
+          existing().role != 'admin' ||
+          existing().status != 'active' ||
+          (incoming().role == 'admin' && incoming().status == 'active') ||
+          (userId != request.auth.uid && callerRemainsActiveAdmin())
+        );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /roleRequests/{requestId} — Operator & Ambulance approval requests
+    // -------------------------------------------------------------------------
+    match /roleRequests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId) && (
+        (resource != null && existing().userId == request.auth.uid) || isAdmin()
+      );
+
+      allow list: if isVerifiedUser() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidRoleRequest(incoming(), requestId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userEmail == request.auth.token.email &&
+        incoming().status == 'pending' &&
+        incoming().reviewedByUid == '' &&
+        incoming().reviewedByEmail == '' &&
+        incoming().reviewNote == '' &&
+        incoming().assignedAmbulanceCode == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        callerHasActiveProfile() &&
+        get(callerUserPath()).data.role != 'admin' &&
+        get(callerUserPath()).data.role != incoming().requestedRole &&
+        !exists(roleRequestLockPath(request.auth.uid)) &&
+        existsAfter(roleRequestLockPath(request.auth.uid)) &&
+        getAfter(roleRequestLockPath(request.auth.uid)).data.requestId == requestId;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidRoleRequest(incoming(), requestId) &&
+        existing().status == 'pending' &&
+        existing().userId != request.auth.uid &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().userDisplayName == existing().userDisplayName &&
+        incoming().requestedRole == existing().requestedRole &&
+        incoming().justification == existing().justification &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().reviewedByUid == request.auth.uid &&
+        incoming().reviewedByEmail == request.auth.token.email &&
+        (
+          incoming().status == 'rejected' ||
+          incoming().requestedRole != 'ambulance' ||
+          incoming().assignedAmbulanceCode.size() >= 3
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewNote',
+          'assignedAmbulanceCode',
+          'updatedAt'
+        ]) &&
+        isAdmin() &&
+        (
+          incoming().status == 'rejected' || (
+            exists(/databases/$(database)/documents/users/$(existing().userId)) &&
+            getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.role == existing().requestedRole &&
+            (
+              existing().requestedRole != 'ambulance' ||
+              getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.ambulanceCode == incoming().assignedAmbulanceCode
+            )
+          )
+        ) &&
+        (
+          !exists(roleRequestLockPath(existing().userId)) ||
+          get(roleRequestLockPath(existing().userId)).data.requestId != requestId ||
+          !existsAfter(roleRequestLockPath(existing().userId))
+        );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /roleRequestLocks/{userId} — Single-pending-request lock per user
+    // -------------------------------------------------------------------------
+    match /roleRequestLocks/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (
+        request.auth.uid == userId || isAdmin()
+      );
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidRoleRequestLock(incoming(), userId) &&
+        request.auth.uid == userId &&
+        incoming().createdAt == request.time &&
+        callerHasActiveProfile() &&
+        existsAfter(/databases/$(database)/documents/roleRequests/$(incoming().requestId)) &&
+        getAfter(/databases/$(database)/documents/roleRequests/$(incoming().requestId)).data.userId == userId &&
+        getAfter(/databases/$(database)/documents/roleRequests/$(incoming().requestId)).data.status == 'pending';
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isAdmin() &&
+        (
+          !exists(/databases/$(database)/documents/roleRequests/$(existing().requestId)) ||
+          getAfter(/databases/$(database)/documents/roleRequests/$(existing().requestId)).data.status in ['approved', 'rejected']
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // /transitRoutes/{routeKey} — Official Approved Bus Routes (Public Read, Admin Write)
+    // -------------------------------------------------------------------------
+    match /transitRoutes/{routeKey} {
+      // Published official routes contain no PII and are readable by general users & operators.
+      allow get: if isValidRouteId(routeKey) && (
+        (resource != null && existing().published == true) || isAdmin()
+      );
+
+      allow list: if resource.data.published == true || isAdmin();
+
+      // ONLY active admins can create, update, or delete official transit routes.
+      allow create: if isVerifiedUser() &&
+        isValidRouteId(routeKey) &&
+        isValidTransitRoute(incoming(), routeKey) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidRouteId(routeKey) &&
+        isValidTransitRoute(incoming(), routeKey) &&
+        incoming().routeKey == existing().routeKey &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'code',
+          'name',
+          'networkId',
+          'published',
+          'junctionIds',
+          'stops',
+          'firstDepartureMin',
+          'lastDepartureMin',
+          'headwayMin',
+          'assignedFleetBuses',
+          'isSample',
+          'updatedByUid',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isVerifiedUser() && isValidRouteId(routeKey) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /transitProposals/{proposalId} — Operator Route Proposals & Admin Review
+    // -------------------------------------------------------------------------
+    match /transitProposals/{proposalId} {
+      // Operators can view only their own proposals while active; active admins can view all proposals.
+      allow get: if isVerifiedUser() && isValidId(proposalId) && (
+        (callerHasActiveProfile() && resource != null && existing().operatorUid == request.auth.uid) || isAdmin()
+      );
+
+      allow list: if isVerifiedUser() && (
+        (callerHasActiveProfile() && resource.data.operatorUid == request.auth.uid) || isAdmin()
+      );
+
+      // STRICT AUTHORIZATION: Only an active bus_operator assigned to incoming().routeId
+      // (or an active admin) may create a pending proposal. Atomic lock prevents duplicates.
+      allow create: if isVerifiedUser() &&
+        isValidId(proposalId) &&
+        isValidTransitProposal(incoming(), proposalId) &&
+        incoming().operatorUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().adminUid == '' &&
+        incoming().adminComment == '' &&
+        incoming().reviewedAt == null &&
+        incoming().createdAt == request.time &&
+        (isAssignedBusOperatorForRoute(incoming().routeId) || isAdmin()) &&
+        !exists(transitProposalLockPath(request.auth.uid, incoming().routeId)) &&
+        existsAfter(transitProposalLockPath(request.auth.uid, incoming().routeId)) &&
+        getAfter(transitProposalLockPath(request.auth.uid, incoming().routeId)).data.proposalId == proposalId;
+
+      // ONLY an active admin (and NEVER the submitting operator) can approve or reject.
+      // Terminal state locking prevents mutating approved/rejected proposals.
+      // Approval atomically updates /transitRoutes/{routeId} and releases the lock.
+      allow update: if isVerifiedUser() &&
+        isValidId(proposalId) &&
+        isValidTransitProposal(incoming(), proposalId) &&
+        existing().status == 'pending' &&
+        existing().operatorUid != request.auth.uid &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().proposalId == existing().proposalId &&
+        incoming().routeId == existing().routeId &&
+        incoming().networkId == existing().networkId &&
+        incoming().operatorUid == existing().operatorUid &&
+        incoming().operatorName == existing().operatorName &&
+        incoming().originalRoute == existing().originalRoute &&
+        incoming().proposedRoute == existing().proposedRoute &&
+        incoming().justification == existing().justification &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().reviewedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'adminUid',
+          'adminComment',
+          'reviewedAt'
+        ]) &&
+        isAdmin() &&
+        (
+          incoming().status == 'rejected' || (
+            existsAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)) &&
+            getAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)).data.published == true &&
+            getAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)).data.firstDepartureMin == existing().proposedRoute.firstDepartureMin &&
+            getAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)).data.lastDepartureMin == existing().proposedRoute.lastDepartureMin &&
+            getAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)).data.headwayMin == existing().proposedRoute.headwayMin &&
+            getAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)).data.assignedFleetBuses == existing().proposedRoute.assignedFleetBuses &&
+            getAfter(/databases/$(database)/documents/transitRoutes/$(existing().routeId)).data.junctionIds == existing().proposedRoute.junctionIds
+          )
+        ) &&
+        (
+          !exists(transitProposalLockPath(existing().operatorUid, existing().routeId)) ||
+          get(transitProposalLockPath(existing().operatorUid, existing().routeId)).data.proposalId != proposalId ||
+          !existsAfter(transitProposalLockPath(existing().operatorUid, existing().routeId))
+        );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /transitProposalLocks/{lockId} — Prevents duplicate pending proposals per operator+route
+    // -------------------------------------------------------------------------
+    match /transitProposalLocks/{lockId} {
+      allow get: if isVerifiedUser() && isValidId(lockId) && (
+        (callerHasActiveProfile() && resource == null && lockId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$')) ||
+        (callerHasActiveProfile() && resource != null && existing().operatorUid == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(lockId) &&
+        isValidTransitProposalLock(incoming(), lockId) &&
+        incoming().operatorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isAssignedBusOperatorForRoute(incoming().routeId) || isAdmin()) &&
+        existsAfter(/databases/$(database)/documents/transitProposals/$(incoming().proposalId)) &&
+        getAfter(/databases/$(database)/documents/transitProposals/$(incoming().proposalId)).data.operatorUid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/transitProposals/$(incoming().proposalId)).data.routeId == incoming().routeId &&
+        getAfter(/databases/$(database)/documents/transitProposals/$(incoming().proposalId)).data.status == 'pending';
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(lockId) &&
+        isAdmin() &&
+        (
+          !exists(/databases/$(database)/documents/transitProposals/$(existing().proposalId)) ||
+          getAfter(/databases/$(database)/documents/transitProposals/$(existing().proposalId)).data.status in ['approved', 'rejected']
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // /scenarios/{scenarioId} — Shared What-If Scenarios (Public Read when published, Admin Write)
+    // -------------------------------------------------------------------------
+    match /scenarios/{scenarioId} {
+      allow get: if isValidId(scenarioId) && (
+        (resource != null && existing().published == true) || isAdmin()
+      );
+
+      allow list: if resource.data.published == true || isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(scenarioId) &&
+        isValidScenario(incoming(), scenarioId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(scenarioId) &&
+        isValidScenario(incoming(), scenarioId) &&
+        incoming().scenarioId == existing().scenarioId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'scenarioName',
+          'description',
+          'networkId',
+          'networkLabel',
+          'published',
+          'departureTimeMinutes',
+          'dayOfWeek',
+          'routeOriginId',
+          'routeDestinationId',
+          'ambulanceOriginId',
+          'ambulanceHospitalName',
+          'ambulanceDestinationId',
+          'ambulanceSeverity',
+          'roadIncidents',
+          'trafficOverrides',
+          'stableRoadIds',
+          'createdByName',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isVerifiedUser() && isValidId(scenarioId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /auditLogs/{logId} — Immutable append-only Admin Audit Log
+    // -------------------------------------------------------------------------
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming(), logId) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /ambulanceTrips/{tripId} — SIMULATED Ambulance Trip History (RBAC-gated)
+    // -------------------------------------------------------------------------
+    match /ambulanceTrips/{tripId} {
+      allow get: if isVerifiedUser() && isValidId(tripId) && (
+        (resource != null && existing().operatorUid == request.auth.uid && isAmbulance()) || isAdmin()
+      );
+
+      allow list: if isVerifiedUser() && (
+        (resource.data.operatorUid == request.auth.uid && isAmbulance()) || isAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(tripId) &&
+        isValidAmbulanceTrip(incoming(), tripId) &&
+        incoming().createdAt == request.time &&
+        isAmbulance() &&
+        incoming().ambulanceCode == get(callerUserPath()).data.ambulanceCode;
+
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,744 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Server-enforced RBAC user profile document. Registration always creates role 'user' and status 'active'. Only an active admin can modify role, status, ambulanceCode, or assignedBusRouteIds.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254,
+          "description": "Verified account email address (PII, restricted to owner or admin)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "bus_operator", "ambulance", "admin"],
+          "description": "Trusted RBAC role enforced by Firestore security rules."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Account lifecycle status. Suspended accounts lose operational permissions immediately."
+        },
+        "ambulanceCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^$|^[A-Z0-9\\-]{3,24}$",
+          "description": "Unit dispatch code assigned by an admin to ambulance accounts (empty string for other roles)."
+        },
+        "assignedBusRouteIds": {
+          "type": "array",
+          "description": "Bounded list (max 20) of validated bus route IDs (1-64 chars, ^[a-zA-Z0-9_-]+$) assigned by an admin to a bus_operator account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every admin modification."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "ambulanceCode",
+        "assignedBusRouteIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoleRequest": {
+      "title": "RoleRequest",
+      "description": "User-submitted request for bus_operator or ambulance role elevation, reviewed and approved or rejected exclusively by an admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "userDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "requestedRole": {
+          "type": "string",
+          "enum": ["bus_operator", "ambulance"]
+        },
+        "justification": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "assignedAmbulanceCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^$|^[A-Z0-9\\-]{3,24}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userEmail",
+        "userDisplayName",
+        "requestedRole",
+        "justification",
+        "status",
+        "reviewedByUid",
+        "reviewedByEmail",
+        "reviewNote",
+        "assignedAmbulanceCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoleRequestLock": {
+      "title": "RoleRequestLock",
+      "description": "Atomic per-user lock document enforcing at most one pending role request per user server-side.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "requestId", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Append-only immutable audit log recording every administrative action across account governance, transit proposals, official routes, and shared scenarios.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "approve_operator",
+            "approve_ambulance",
+            "reject_request",
+            "update_role",
+            "suspend_user",
+            "reactivate_user",
+            "assign_bus_routes",
+            "create_account_record",
+            "approve_transit_proposal",
+            "reject_transit_proposal",
+            "save_transit_route",
+            "delete_transit_route",
+            "save_scenario",
+            "delete_scenario",
+            "reseed_simulation",
+            "update_thresholds"
+          ]
+        },
+        "targetUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetUserEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "actorUid",
+        "actorEmail",
+        "action",
+        "targetUserId",
+        "targetUserEmail",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "AmbulanceTripLog": {
+      "title": "AmbulanceTripLog",
+      "description": "Persisted SIMULATED ambulance trip record with full unit and operator attribution, accessible only to the owning ambulance account or an active admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "operatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "operatorName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the operator who recorded the trip."
+        },
+        "ambulanceCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^$|^[A-Z0-9\\-]{3,24}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["critical", "urgent", "routine"]
+        },
+        "bypassShareUsed": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Completed", "Cancelled"]
+        },
+        "originNodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "originSource": {
+          "type": "string",
+          "enum": ["gps", "manual"]
+        },
+        "hospitalName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "destinationNodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "distanceKm": {
+          "type": "number"
+        },
+        "plannedEtaMinutes": {
+          "type": "number"
+        },
+        "simulatedElapsedMinutes": {
+          "type": "number"
+        },
+        "departureClockMinutes": {
+          "type": "number"
+        },
+        "dayOfWeek": {
+          "type": "number"
+        },
+        "routeNodeCount": {
+          "type": "number"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64
+        },
+        "startedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64
+        },
+        "endedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "operatorUid",
+        "ambulanceCode",
+        "severity",
+        "bypassShareUsed",
+        "status",
+        "originNodeId",
+        "originSource",
+        "hospitalName",
+        "destinationNodeId",
+        "distanceKm",
+        "plannedEtaMinutes",
+        "simulatedElapsedMinutes",
+        "departureClockMinutes",
+        "dayOfWeek",
+        "routeNodeCount",
+        "createdAtIso",
+        "startedAtIso",
+        "endedAtIso",
+        "createdAt"
+      ]
+    },
+    "TransitRoute": {
+      "title": "TransitRoute",
+      "description": "Official approved bus route persisted in Firestore and synchronized across all users. Only active administrators can create, update, or delete official routes.",
+      "type": "object",
+      "properties": {
+        "routeKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "networkId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "junctionIds": {
+          "type": "array",
+          "description": "Ordered connected junction IDs (2 to 200 nodes)."
+        },
+        "stops": {
+          "type": "array",
+          "description": "Ordered bus stops along the route (0 to 60 entries)."
+        },
+        "firstDepartureMin": {
+          "type": "number"
+        },
+        "lastDepartureMin": {
+          "type": "number"
+        },
+        "headwayMin": {
+          "type": "number"
+        },
+        "assignedFleetBuses": {
+          "type": "number"
+        },
+        "isSample": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "routeKey",
+        "id",
+        "code",
+        "name",
+        "networkId",
+        "published",
+        "junctionIds",
+        "stops",
+        "firstDepartureMin",
+        "lastDepartureMin",
+        "headwayMin",
+        "assignedFleetBuses",
+        "isSample",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TransitProposal": {
+      "title": "TransitProposal",
+      "description": "Bus route modification proposal submitted by an assigned bus operator and reviewed exclusively by an active administrator.",
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "networkId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "operatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "operatorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "originalRoute": {
+          "type": "object"
+        },
+        "proposedRoute": {
+          "type": "object"
+        },
+        "justification": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "adminUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "adminComment": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Null while pending; server timestamp set when reviewed by an administrator."
+        }
+      },
+      "required": [
+        "proposalId",
+        "routeId",
+        "networkId",
+        "operatorUid",
+        "operatorName",
+        "originalRoute",
+        "proposedRoute",
+        "justification",
+        "status",
+        "adminUid",
+        "adminComment",
+        "createdAt",
+        "reviewedAt"
+      ]
+    },
+    "TransitProposalLock": {
+      "title": "TransitProposalLock",
+      "description": "Atomic per-operator-per-route lock preventing duplicate pending transit proposals for the same route.",
+      "type": "object",
+      "properties": {
+        "operatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "proposalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["operatorUid", "routeId", "proposalId", "createdAt"]
+    },
+    "SharedScenario": {
+      "title": "SharedScenario",
+      "description": "Administrator-managed shared What-If traffic scenario persisted in Firestore using stable road identifiers (canonical node pairs) and network identifiers.",
+      "type": "object",
+      "properties": {
+        "scenarioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scenarioName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "networkId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "networkLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "departureTimeMinutes": {
+          "type": "number"
+        },
+        "dayOfWeek": {
+          "type": "number"
+        },
+        "routeOriginId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "routeDestinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ambulanceOriginId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ambulanceHospitalName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "ambulanceDestinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ambulanceSeverity": {
+          "type": "string",
+          "enum": ["critical", "urgent", "routine"]
+        },
+        "roadIncidents": {
+          "type": "array",
+          "description": "Bounded list (max 50) of road overrides keyed by stable node-pair identifiers."
+        },
+        "trafficOverrides": {
+          "type": "object",
+          "description": "Summary and optional traffic-model override metadata for the scenario."
+        },
+        "stableRoadIds": {
+          "type": "array",
+          "description": "Bounded list (max 50) of canonical nodeA::nodeB stable road identifiers affected by this scenario."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scenarioId",
+        "scenarioName",
+        "description",
+        "networkId",
+        "networkLabel",
+        "published",
+        "departureTimeMinutes",
+        "dayOfWeek",
+        "routeOriginId",
+        "routeDestinationId",
+        "ambulanceOriginId",
+        "ambulanceHospitalName",
+        "ambulanceDestinationId",
+        "ambulanceSeverity",
+        "roadIncidents",
+        "trafficOverrides",
+        "stableRoadIds",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authoritative user RBAC profile documents. Registration creates role 'user'; only active admins can update roles, status, ambulance codes, or bus route assignments."
+    },
+    "/roleRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/RoleRequest" },
+      "description": "Requests from signed-in users to become bus_operator or ambulance accounts; reviewed solely by active admins."
+    },
+    "/roleRequestLocks/{userId}": {
+      "schema": { "$ref": "#/entities/RoleRequestLock" },
+      "description": "Single-pending-request lock per user created atomically with a pending /roleRequests document and deleted atomically by an active admin on approval or rejection."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Append-only immutable audit log of admin actions."
+    },
+    "/ambulanceTrips/{tripId}": {
+      "schema": { "$ref": "#/entities/AmbulanceTripLog" },
+      "description": "SIMULATED ambulance trip history records restricted to active ambulance accounts (own trips) and active admins."
+    },
+    "/transitRoutes/{routeKey}": {
+      "schema": { "$ref": "#/entities/TransitRoute" },
+      "description": "Official approved bus routes synchronized across all users. Readable when published; writable exclusively by active admins."
+    },
+    "/transitProposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/TransitProposal" },
+      "description": "Bus route modification proposals created only by assigned bus operators (or admins) and approved/rejected exclusively by active admins."
+    },
+    "/transitProposalLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/TransitProposalLock" },
+      "description": "Atomic lock preventing duplicate pending transit proposals for the same (operatorUid, routeId) pair."
+    },
+    "/scenarios/{scenarioId}": {
+      "schema": { "$ref": "#/entities/SharedScenario" },
+      "description": "Shared What-If scenarios using stable road identifiers. Readable when published; created, updated, and deleted exclusively by active admins."
+    }
+  }
+}
